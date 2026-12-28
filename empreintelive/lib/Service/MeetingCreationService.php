@@ -75,7 +75,13 @@ class MeetingCreationService {
 	 * @param array<string,mixed> $live
 	 * @param list<string> $emails
 	 */
-	public function sendInvitations(string $userId, array $live, array $emails): bool {
+	public function sendInvitations(
+		string $userId,
+		// Porte le lien organisateur : ne doit pas figurer dans une trace journalisee.
+		#[\SensitiveParameter]
+		array $live,
+		array $emails,
+	): bool {
 		$liveId = isset($live['id']) ? (string)$live['id'] : '';
 		$organiser = $this->oauth->getAccountEmail($userId);
 		if ($liveId === '' || $organiser === '' || $emails === []) {

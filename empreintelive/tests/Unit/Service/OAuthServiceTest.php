@@ -16,6 +16,7 @@ use OCP\ISession;
 use OCP\IURLGenerator;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use ReflectionMethod;
 use RuntimeException;
 
@@ -25,6 +26,7 @@ class OAuthServiceTest extends TestCase {
 	private IConfig&MockObject $config;
 	private ISession&MockObject $session;
 	private IURLGenerator&MockObject $urlGenerator;
+	private LoggerInterface&MockObject $logger;
 	private OAuthService $svc;
 
 	protected function setUp(): void {
@@ -53,7 +55,8 @@ class OAuthServiceTest extends TestCase {
 		});
 		$this->urlGenerator = $this->createMock(IURLGenerator::class);
 		$this->urlGenerator->method('getBaseUrl')->willReturn('https://cloud.example.com');
-		$this->svc = new OAuthService($this->client, $this->tokens, $this->config, $this->session, $this->urlGenerator);
+		$this->logger = $this->createMock(LoggerInterface::class);
+		$this->svc = new OAuthService($this->client, $this->tokens, $this->config, $this->session, $this->urlGenerator, $this->logger);
 	}
 
 	public function testCodeChallengeMatchesRfc7636Vector(): void {
@@ -70,7 +73,7 @@ class OAuthServiceTest extends TestCase {
 		$config->method('getAppValue')->willReturnCallback(
 			static fn ($app, $key, $default = '') => $default,
 		);
-		$svc = new OAuthService($this->client, $this->tokens, $config, $this->session, $this->urlGenerator);
+		$svc = new OAuthService($this->client, $this->tokens, $config, $this->session, $this->urlGenerator, $this->logger);
 
 		$m = new ReflectionMethod(OAuthService::class, 'clientId');
 		$m->setAccessible(true);
@@ -87,7 +90,7 @@ class OAuthServiceTest extends TestCase {
 		$config->method('getAppValue')->willReturnCallback(
 			static fn ($app, $key, $default = '') => $default,
 		);
-		$svc = new OAuthService($this->client, $this->tokens, $config, $this->session, $this->urlGenerator);
+		$svc = new OAuthService($this->client, $this->tokens, $config, $this->session, $this->urlGenerator, $this->logger);
 
 		$m = new ReflectionMethod(OAuthService::class, 'redirectUri');
 		$m->setAccessible(true);
@@ -230,5 +233,66 @@ class OAuthServiceTest extends TestCase {
 		);
 		$this->expectExceptionMessage('state invalide');
 		$this->svc->connect('u', 'e@x');
+	}
+
+	private function connected(): void {
+		$this->tokens->method('loadToken')->willReturn(['access_token' => 'SECRET-A', 'refresh_token' => 'SECRET-R']);
+	}
+
+	public function testLogoutDeletesLocallyThenRevokesBothTokens(): void {
+		$this->connected();
+		$steps = [];
+		$this->tokens->expects($this->once())->method('deleteToken')->with('u')
+			->willReturnCallback(function () use (&$steps): void {
+				$steps[] = 'delete';
+			});
+		$this->client->method('request')->willReturnCallback(
+			function (string $path, string $method, $body) use (&$steps): array {
+				$steps[] = $path . ' ' . $body['token_type_hint'] . ' ' . $body['token'];
+				return ['status' => 200, 'body' => null, 'location' => null];
+			}
+		);
+		$this->logger->expects($this->never())->method('warning');
+
+		$this->svc->logout('u');
+
+		$this->assertSame([
+			'delete',
+			'/oauth/revoke access_token SECRET-A',
+			'/oauth/revoke refresh_token SECRET-R',
+		], $steps);
+	}
+
+	/** @dataProvider failedRevocations */
+	public function testFailedRevocationIsLoggedAndStillDisconnects(callable $answer, string $reason): void {
+		$this->connected();
+		$this->tokens->expects($this->once())->method('deleteToken')->with('u');
+		$this->client->expects($this->exactly(2))->method('request')->willReturnCallback($answer);
+		$logged = [];
+		$this->logger->expects($this->exactly(2))->method('warning')->willReturnCallback(
+			function (string $message, array $context) use (&$logged): void {
+				$logged[] = $context;
+			}
+		);
+
+		$this->svc->logout('u');
+
+		$this->assertSame([$reason, $reason], array_column($logged, 'reason'));
+		$this->assertSame(['access_token', 'refresh_token'], array_column($logged, 'token_type'));
+		$this->assertStringNotContainsString('SECRET', (string)json_encode($logged));
+	}
+
+	public static function failedRevocations(): array {
+		return [
+			'API en erreur' => [static fn (): array => ['status' => 500, 'body' => null, 'location' => null], 'HTTP 500'],
+			'reseau coupe' => [static fn () => throw new RuntimeException('SECRET-A'), RuntimeException::class],
+		];
+	}
+
+	public function testLogoutWithoutTokenCallsNothing(): void {
+		$this->tokens->method('loadToken')->willReturn(null);
+		$this->tokens->expects($this->once())->method('deleteToken')->with('u');
+		$this->client->expects($this->never())->method('request');
+		$this->svc->logout('u');
 	}
 }

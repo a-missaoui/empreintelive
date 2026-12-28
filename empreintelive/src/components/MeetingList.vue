@@ -2,127 +2,93 @@
   - SPDX-FileCopyrightText: 2026 EMPREINTE
   - SPDX-License-Identifier: AGPL-3.0-or-later
   -
-  - Liste des visioconférences existantes, avec suppression.
+  - Réunions du compte : en cours, aujourd'hui, à venir, terminées.
 -->
 <template>
-	<div class="ec-list">
-		<div class="ec-list__head">
-			<h4>{{ t('empreintelive', 'My video meetings') }}</h4>
-			<NcButton variant="tertiary" :aria-label="t('empreintelive', 'Refresh')" @click="reload">
-				<template #icon>
-					<NcLoadingIcon v-if="loading" :size="20" />
-					<Refresh v-else :size="20" />
-				</template>
-			</NcButton>
-		</div>
-
-		<NcLoadingIcon v-if="loading && !meetings.length" :size="24" />
+	<div class="ec-list" :aria-busy="loading">
+		<NcLoadingIcon v-if="loading && !meetings.length" :size="32" class="ec-list__loading" />
 
 		<NcEmptyContent
 			v-else-if="!meetings.length"
 			:name="t('empreintelive', 'No video meetings')"
-			:description="t('empreintelive', 'Create your first meeting above.')">
+			:description="t('empreintelive', 'Create your first meeting and invite your participants.')">
 			<template #icon>
 				<VideoIcon />
 			</template>
+			<template #action>
+				<NcButton variant="primary" @click="$emit('create')">
+					{{ t('empreintelive', 'New meeting') }}
+				</NcButton>
+			</template>
 		</NcEmptyContent>
 
-		<ul v-else class="ec-list__items">
-			<li
-				v-for="m in visibleMeetings"
-				:key="meetingId(m)"
-				class="ec-item"
-				:class="'ec-item--' + status(m)">
-				<div class="ec-item__info">
-					<div class="ec-item__head">
-						<span class="ec-item__title">{{ meetingTitle(m) }}</span>
-						<span v-if="status(m) === 'live'" class="ec-item__badge ec-item__badge--live">
-							{{ t('empreintelive', 'In progress') }}
-						</span>
-						<span v-else-if="status(m) === 'past'" class="ec-item__badge">
-							{{ t('empreintelive', 'Ended') }}
-						</span>
-					</div>
-					<span v-if="meetingWhen(m)" class="ec-item__date">{{ meetingWhen(m) }}</span>
-				</div>
+		<template v-else>
+			<!-- En cours : en tête et mise en avant, c'est ce qu'on vient chercher. -->
+			<section v-if="groups.live.length" class="ec-group" aria-labelledby="ec-group-live">
+				<h3 id="ec-group-live" class="ec-group__title">
+					{{ t('empreintelive', 'In progress') }}
+				</h3>
+				<ul class="ec-group__items">
+					<MeetingItem
+						v-for="m in groups.live"
+						:key="meetingId(m)"
+						:meeting="m"
+						:now="now"
+						:talkAvailable="talkAvailable"
+						v-on="itemListeners(m)" />
+				</ul>
+			</section>
 
-				<div class="ec-item__actions">
-					<!-- Une seule action visible : la plus probable. Le reste est rangé
-					     dans le menu, et la suppression n'est plus à un clic du pouce. -->
-					<NcButton
-						v-if="meetingUrl(m)"
-						:variant="status(m) === 'live' ? 'primary' : 'secondary'"
-						@click="$emit('open', m)">
-						{{ status(m) === 'live' ? t('empreintelive', 'Join') : t('empreintelive', 'Open') }}
-					</NcButton>
+			<section
+				v-for="group in dayGroups"
+				:key="group.key"
+				class="ec-group"
+				:aria-labelledby="'ec-group-' + group.key">
+				<h3 :id="'ec-group-' + group.key" class="ec-group__title">
+					{{ group.name }}
+				</h3>
+				<p v-if="!group.meetings.length" class="ec-group__none">
+					{{ group.empty }}
+				</p>
+				<ul v-else class="ec-group__items">
+					<MeetingItem
+						v-for="m in group.meetings"
+						:key="meetingId(m)"
+						:meeting="m"
+						:now="now"
+						:talkAvailable="talkAvailable"
+						v-on="itemListeners(m)" />
+				</ul>
+			</section>
 
-					<NcActions :aria-label="t('empreintelive', 'More actions')">
-						<NcActionLink
-							v-if="meetingUrl(m)"
-							:href="meetingUrl(m)"
-							target="_blank"
-							:closeAfterClick="true">
-							<template #icon>
-								<OpenInNew :size="20" />
-							</template>
-							{{ t('empreintelive', 'Open in a new tab') }}
-						</NcActionLink>
-						<NcActionButton
-							v-if="participantLink(m)"
-							:closeAfterClick="true"
-							@click="copyLink(m)">
-							<template #icon>
-								<ContentCopy :size="20" />
-							</template>
-							{{ t('empreintelive', 'Copy link') }}
-						</NcActionButton>
-						<template v-if="talkAvailable && participantLink(m)">
-							<NcActionButton :closeAfterClick="true" @click="createConversation(m)">
-								<template #icon>
-									<ChatPlus :size="20" />
-								</template>
-								{{ t('empreintelive', 'Create a Talk conversation') }}
-							</NcActionButton>
-							<NcActionButton :closeAfterClick="true" @click="sharing = participantLink(m)">
-								<template #icon>
-									<Send :size="20" />
-								</template>
-								{{ t('empreintelive', 'Post in a conversation') }}
-							</NcActionButton>
-						</template>
-						<NcActionSeparator />
-						<NcActionButton :closeAfterClick="true" @click="confirmRemove(m)">
-							<template #icon>
-								<Delete :size="20" />
-							</template>
-							{{ t('empreintelive', 'Delete') }}
-						</NcActionButton>
-					</NcActions>
-				</div>
-			</li>
-		</ul>
-
-		<p v-if="meetings.length && !visibleMeetings.length" class="ec-list__none">
-			{{ t('empreintelive', 'No upcoming meetings') }}
-		</p>
-
-		<!--
-			Terminées repliées : la liste reste courte, et ce qu'on cherche (en
-			cours, à venir) est en haut. Masqué s'il n'y en a aucune.
-		-->
-		<NcButton
-			v-if="pastMeetings.length"
-			variant="tertiary"
-			class="ec-list__past-toggle"
-			@click="showPast = !showPast">
-			<template #icon>
-				<ChevronUp v-if="showPast" :size="20" />
-				<ChevronDown v-else :size="20" />
-			</template>
-			{{ showPast
-				? t('empreintelive', 'Hide ended meetings')
-				: n('empreintelive', 'Show %n ended meeting', 'Show %n ended meetings', pastMeetings.length) }}
-		</NcButton>
+			<!-- Terminées repliées : la page reste courte. Masqué s'il n'y en a aucune. -->
+			<section v-if="groups.past.length" class="ec-group" aria-labelledby="ec-group-past">
+				<h3 id="ec-group-past" class="ec-group__title">
+					{{ t('empreintelive', 'Ended meetings') }}
+				</h3>
+				<NcButton
+					variant="tertiary"
+					:aria-expanded="showPast ? 'true' : 'false'"
+					@click="showPast = !showPast">
+					<template #icon>
+						<ChevronUp v-if="showPast" :size="20" />
+						<ChevronDown v-else :size="20" />
+					</template>
+					{{ showPast
+						? t('empreintelive', 'Hide ended meetings')
+						: n('empreintelive', 'Show %n ended meeting', 'Show %n ended meetings', groups.past.length) }}
+				</NcButton>
+				<ul v-if="showPast" class="ec-group__items">
+					<MeetingItem
+						v-for="m in groups.past"
+						:key="meetingId(m)"
+						:meeting="m"
+						:now="now"
+						:talkAvailable="talkAvailable"
+						v-on="itemListeners(m)" />
+				</ul>
+			</section>
+		</template>
 
 		<ShareInConversationDialog
 			v-if="sharing"
@@ -134,52 +100,33 @@
 <script>
 import { showConfirmation, showError, showSuccess } from '@nextcloud/dialogs'
 import { loadState } from '@nextcloud/initial-state'
-import { getCanonicalLocale } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
-import NcActionButton from '@nextcloud/vue/components/NcActionButton'
-import NcActionLink from '@nextcloud/vue/components/NcActionLink'
-import NcActions from '@nextcloud/vue/components/NcActions'
-import NcActionSeparator from '@nextcloud/vue/components/NcActionSeparator'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
 import NcLoadingIcon from '@nextcloud/vue/components/NcLoadingIcon'
-import ChatPlus from 'vue-material-design-icons/ChatPlus.vue'
 import ChevronDown from 'vue-material-design-icons/ChevronDown.vue'
 import ChevronUp from 'vue-material-design-icons/ChevronUp.vue'
-import ContentCopy from 'vue-material-design-icons/ContentCopy.vue'
-import Delete from 'vue-material-design-icons/Delete.vue'
-import OpenInNew from 'vue-material-design-icons/OpenInNew.vue'
-import Refresh from 'vue-material-design-icons/Refresh.vue'
-import Send from 'vue-material-design-icons/Send.vue'
 import VideoIcon from 'vue-material-design-icons/Video.vue'
+import MeetingItem from './MeetingItem.vue'
 import ShareInConversationDialog from './ShareInConversationDialog.vue'
 import api from '../services/api.js'
 import talk from '../services/talk.js'
-import { endOf, meetingStatus, meetingWhen, participantLink, sortMeetings, startOf } from '../utils/meetings.js'
+import { groupMeetings, meetingId, participantLink } from '../utils/meetings.js'
 
 export default {
 	name: 'MeetingList',
 	components: {
-		NcActionButton,
-		NcActionLink,
-		NcActions,
-		NcActionSeparator,
-		NcButton,
-		ChatPlus,
 		ChevronDown,
 		ChevronUp,
-		ContentCopy,
-		NcLoadingIcon,
+		MeetingItem,
+		NcButton,
 		NcEmptyContent,
-		Refresh,
-		Send,
+		NcLoadingIcon,
 		ShareInConversationDialog,
-		Delete,
 		VideoIcon,
-		OpenInNew,
 	},
 
-	emits: ['open', 'notConnected'],
+	emits: ['open', 'create', 'notConnected'],
 
 	data() {
 		return {
@@ -199,22 +146,25 @@ export default {
 	},
 
 	computed: {
-		/**
-		 * En cours d'abord, puis à venir (la plus proche en tête), puis terminées
-		 * (la plus récente en tête). C'est l'ordre dans lequel on les cherche.
-		 */
-		sortedMeetings() {
-			return sortMeetings(this.meetings, this.now)
+		groups() {
+			return groupMeetings(this.meetings, this.now)
 		},
 
-		pastMeetings() {
-			return this.sortedMeetings.filter((m) => meetingStatus(m, this.now) === 'past')
-		},
-
-		visibleMeetings() {
-			return this.showPast
-				? this.sortedMeetings
-				: this.sortedMeetings.filter((m) => meetingStatus(m, this.now) !== 'past')
+		dayGroups() {
+			return [
+				{
+					key: 'today',
+					name: this.t('empreintelive', 'Today'),
+					empty: this.t('empreintelive', 'Nothing else planned today'),
+					meetings: this.groups.today,
+				},
+				{
+					key: 'upcoming',
+					name: this.t('empreintelive', 'Upcoming'),
+					empty: this.t('empreintelive', 'No upcoming meetings'),
+					meetings: this.groups.upcoming,
+				},
+			]
 		},
 	},
 
@@ -230,10 +180,29 @@ export default {
 	},
 
 	methods: {
+		meetingId,
+
+		/**
+		 * Les mêmes actions pour toutes les réunions, quel que soit leur groupe.
+		 *
+		 * @param {object} m - La visioconférence.
+		 * @return {object} Écouteurs à brancher sur la ligne.
+		 */
+		itemListeners(m) {
+			return {
+				open: () => this.$emit('open', m),
+				copy: () => this.copyLink(m),
+				talk: () => this.createConversation(m),
+				share: () => { this.sharing = participantLink(m) },
+				remove: () => this.confirmRemove(m),
+			}
+		},
+
 		async reload() {
 			this.loading = true
 			try {
 				this.meetings = await api.listMeetings()
+				this.now = Date.now()
 			} catch (e) {
 				if (e?.response?.data?.error === 'not_connected') {
 					this.$emit('notConnected', e.response.data.message ?? '')
@@ -293,50 +262,21 @@ export default {
 		},
 
 		async remove(m) {
-			const id = this.meetingId(m)
+			const id = meetingId(m)
 			if (!id) {
 				return
 			}
 			try {
 				await api.deleteLive(id)
-				this.meetings = this.meetings.filter((x) => this.meetingId(x) !== id)
+				this.meetings = this.meetings.filter((x) => meetingId(x) !== id)
 				showSuccess(this.t('empreintelive', 'Video meeting deleted.'))
 			} catch {
 				showError(this.t('empreintelive', 'Could not delete.'))
 			}
 		},
 
-		// Accès défensif : la forme exacte de l'objet dépend de l'API EMPREINTE.
-		meetingId(m) {
-			return m?.id ?? m?.liveId ?? m?.live_id ?? null
-		},
-
 		meetingTitle(m) {
-			return m?.title ?? m?.name ?? this.t('empreintelive', 'Untitled')
-		},
-
-		participantLink(m) {
-			return participantLink(m)
-		},
-
-		meetingUrl(m) {
-			return m?.url ?? m?.liveUrl ?? m?.join_url ?? m?.participant_url ?? null
-		},
-
-		startOf(m) {
-			return startOf(m)
-		},
-
-		endOf(m) {
-			return endOf(m)
-		},
-
-		status(m) {
-			return meetingStatus(m, this.now)
-		},
-
-		meetingWhen(m) {
-			return meetingWhen(m, this.now, this.t, getCanonicalLocale())
+			return m?.title || m?.name || this.t('empreintelive', 'Untitled')
 		},
 	},
 }
@@ -344,109 +284,36 @@ export default {
 
 <style scoped lang="scss">
 .ec-list {
-	padding: 16px;
-	border: 1px solid var(--color-border);
-	border-radius: var(--border-radius-large);
-}
-
-.ec-list__head {
 	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	margin-bottom: 4px;
+	flex-direction: column;
+	gap: 28px;
+
+	&__loading {
+		padding: 32px 0;
+	}
 }
 
-.ec-list__none {
-	margin: 8px 0;
-	color: var(--color-text-maxcontrast);
-}
-
-.ec-list__past-toggle {
-	margin-top: 8px;
-}
-
-.ec-list__items {
-	list-style: none;
-	padding: 0;
-	margin: 0;
-}
-
-.ec-item {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 10px 8px;
-	border-bottom: 1px solid var(--color-border);
-	border-radius: var(--border-radius);
-
-	&:last-child {
-		border-bottom: none;
-	}
-
-	&:hover {
-		background: var(--color-background-hover);
-	}
-
-	// Une réunion terminée reste consultable, mais ne doit pas attirer l'œil.
-	&--past {
-		opacity: 0.6;
-	}
-
-	// L'info prend toute la largeur disponible ; les actions gardent la leur.
-	// Sans min-width: 0, un titre long repousse les boutons au lieu de se couper.
-	&__info {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-
-	&__head {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		min-width: 0;
-	}
-
+.ec-group {
 	&__title {
+		margin: 0 0 8px;
+		font-size: 1em;
 		font-weight: 600;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		min-width: 0;
-	}
-
-	&__badge {
-		flex: 0 0 auto;
-		font-size: 0.75em;
-		font-weight: 600;
-		padding: 1px 8px;
-		border-radius: var(--border-radius-pill, 999px);
-		background: var(--color-background-dark);
 		color: var(--color-text-maxcontrast);
-		white-space: nowrap;
-
-		&--live {
-			background: var(--color-success);
-			color: var(--color-primary-element-text, #fff);
-		}
 	}
 
-	&__date {
+	&__none {
+		margin: 0;
 		color: var(--color-text-maxcontrast);
-		font-size: 0.9em;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
-	&__actions {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		flex: 0 0 auto;
+	// Autant de colonnes que la largeur en permet : une seule sur mobile.
+	&__items {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+		gap: 12px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
 	}
 }
 </style>

@@ -5,28 +5,45 @@
   - Formulaire de création d'une visioconférence (Live).
 -->
 <template>
-	<form class="ec-create" @submit.prevent="submit">
-		<h4>{{ t('empreintelive', 'New video meeting') }}</h4>
+	<form class="ec-create" :class="{ 'ec-create--dialog': inDialog }" @submit.prevent="submit">
+		<h4 v-if="!inDialog">
+			{{ t('empreintelive', 'New video meeting') }}
+		</h4>
 
 		<NcTextField
+			ref="title"
 			v-model="title"
 			:label="t('empreintelive', 'Title')"
 			required />
 
 		<NcTextArea
 			v-model="description"
-			:label="t('empreintelive', 'Description')"
-			required />
+			:label="t('empreintelive', 'Description (optional)')" />
 
 		<div class="ec-dates">
-			<label class="ec-date">
-				<span>{{ t('empreintelive', 'Start') }}</span>
-				<input v-model="startTime" type="datetime-local" required>
-			</label>
-			<label class="ec-date">
-				<span>{{ t('empreintelive', 'End') }}</span>
-				<input v-model="endTime" type="datetime-local">
-			</label>
+			<!-- NcDateTimePicker suit la langue de Nextcloud ; un champ natif suit celle du
+			     navigateur. « confirm » : sans lui, ne changer que le jour est perdu. -->
+			<div class="ec-date">
+				<span aria-hidden="true">{{ t('empreintelive', 'Start') }}</span>
+				<NcDateTimePicker
+					:modelValue="start"
+					type="datetime"
+					:minuteStep="5"
+					:ariaLabel="t('empreintelive', 'Start')"
+					appendToBody
+					confirm
+					@update:modelValue="onStart" />
+			</div>
+			<div class="ec-date">
+				<span aria-hidden="true">{{ t('empreintelive', 'End') }}</span>
+				<NcDateTimePicker
+					v-model="end"
+					type="datetime"
+					:minuteStep="5"
+					:ariaLabel="t('empreintelive', 'End')"
+					appendToBody
+					confirm />
+			</div>
 		</div>
 
 		<div class="ec-attendees">
@@ -57,7 +74,7 @@
 		<NcButton
 			variant="primary"
 			type="submit"
-			:disabled="busy || !title || !description || !startTime">
+			:disabled="busy || !title.trim() || !start">
 			<template v-if="busy" #icon>
 				<NcLoadingIcon :size="20" />
 			</template>
@@ -69,18 +86,20 @@
 <script>
 import { showSuccess } from '@nextcloud/dialogs'
 import NcButton from '@nextcloud/vue/components/NcButton'
+import NcDateTimePicker from '@nextcloud/vue/components/NcDateTimePicker'
 import NcLoadingIcon from '@nextcloud/vue/components/NcLoadingIcon'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcSelect from '@nextcloud/vue/components/NcSelect'
 import NcTextArea from '@nextcloud/vue/components/NcTextArea'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import api from '../services/api.js'
-import { defaultEnd } from '../utils/meetings.js'
+import { defaultEnd, nextHalfHour } from '../utils/meetings.js'
 
 export default {
 	name: 'CreateMeeting',
 	components: {
 		NcButton,
+		NcDateTimePicker,
 		NcTextField,
 		NcTextArea,
 		NcNoteCard,
@@ -88,13 +107,22 @@ export default {
 		NcSelect,
 	},
 
+	props: {
+		/** Affiché dans une boîte de dialogue, qui porte déjà le titre. */
+		inDialog: {
+			type: Boolean,
+			default: false,
+		},
+	},
+
 	emits: ['created', 'notConnected'],
 	data() {
+		const start = nextHalfHour(Date.now())
 		return {
 			title: '',
 			description: '',
-			startTime: '',
-			endTime: '',
+			start,
+			end: defaultEnd(start),
 			participants: [],
 			attendeeOptions: [],
 			attendeeLoading: false,
@@ -104,7 +132,25 @@ export default {
 		}
 	},
 
+	mounted() {
+		if (this.inDialog) {
+			this.$refs.title?.focus()
+		}
+	},
+
 	methods: {
+		/**
+		 * La fin suit le début : la durée choisie est conservée.
+		 *
+		 * @param {Date|null} start - Le nouveau début.
+		 */
+		onStart(start) {
+			if (start && this.start && this.end > this.start) {
+				this.end = new Date(start.getTime() + (this.end - this.start))
+			}
+			this.start = start
+		},
+
 		/**
 		 * Recherche débouncée des participants (utilisateurs / contacts Nextcloud).
 		 *
@@ -141,13 +187,10 @@ export default {
 			if (!this.title.trim()) {
 				return this.t('empreintelive', 'Please enter a title.')
 			}
-			if (!this.description.trim()) {
-				return this.t('empreintelive', 'Please enter a description.')
-			}
-			if (!this.startTime) {
+			if (!this.start) {
 				return this.t('empreintelive', 'Please enter a start date.')
 			}
-			if (this.endTime && new Date(this.endTime) <= new Date(this.startTime)) {
+			if (this.end && this.end <= this.start) {
 				return this.t('empreintelive', 'The end date must be after the start date.')
 			}
 			return ''
@@ -163,13 +206,10 @@ export default {
 				const res = await api.createLive({
 					title: this.title,
 					description: this.description,
-					// L'API attend de l'ISO8601 UTC ; l'input datetime-local est en heure locale.
-					startTime: toIso(this.startTime),
+					startTime: this.start.toISOString(),
 					// Sans heure de fin : une heure, comme le bot Talk et l'agenda.
 					// Une fin égale au début donnerait une réunion de durée nulle.
-					endTime: this.endTime
-						? toIso(this.endTime)
-						: defaultEnd(new Date(this.startTime)).toISOString(),
+					endTime: (this.end ?? defaultEnd(this.start)).toISOString(),
 					attendees: this.participants.map((p) => p.email),
 				})
 				showSuccess(res?.eventCreated
@@ -208,9 +248,6 @@ export default {
 			if (lower.includes('end date') || lower.includes('dateend')) {
 				return this.t('empreintelive', 'The end date must be after the start date.')
 			}
-			if (lower.includes('description') && lower.includes('required')) {
-				return this.t('empreintelive', 'Please enter a description.')
-			}
 			if (lower.includes('title') && lower.includes('required')) {
 				return this.t('empreintelive', 'Please enter a title.')
 			}
@@ -224,24 +261,12 @@ export default {
 		reset() {
 			this.title = ''
 			this.description = ''
-			this.startTime = ''
-			this.endTime = ''
+			this.start = nextHalfHour(Date.now())
+			this.end = defaultEnd(this.start)
 			this.participants = []
 			this.attendeeOptions = []
 		},
 	},
-}
-
-/**
- * Convertit une valeur d'input datetime-local (heure locale) en ISO8601 UTC.
- *
- * @param {string} local - Valeur d'un input datetime-local (heure locale).
- */
-function toIso(local) {
-	if (!local) {
-		return null
-	}
-	return new Date(local).toISOString()
 }
 </script>
 
@@ -254,6 +279,13 @@ function toIso(local) {
 	padding: 16px;
 	border: 1px solid var(--color-border);
 	border-radius: var(--border-radius-large);
+
+	// La boîte de dialogue fournit déjà le cadre et la largeur.
+	&--dialog {
+		max-width: none;
+		padding: 4px 0 12px;
+		border: none;
+	}
 }
 
 .ec-dates {
@@ -268,17 +300,12 @@ function toIso(local) {
 	gap: 4px;
 	// Assez large pour afficher date + heure en entier ; sinon les deux champs
 	// passent l'un sous l'autre (wrap) plutôt que de tronquer l'heure.
-	flex: 1 1 240px;
-	min-width: 240px;
+	flex: 1 1 220px;
+	min-width: 0;
 
-	input {
+	:deep(.vue-date-time-picker__wrapper),
+	:deep(.dp__main) {
 		width: 100%;
-		box-sizing: border-box;
-		padding: 8px;
-		border: 1px solid var(--color-border-dark);
-		border-radius: var(--border-radius);
-		background: var(--color-main-background);
-		color: var(--color-main-text);
 	}
 }
 
@@ -294,5 +321,13 @@ function toIso(local) {
 	:deep(.v-select) {
 		width: 100%;
 	}
+}
+</style>
+
+<style lang="scss">
+// Le calendrier est rendu dans <body>, hors de portée d'un style « scoped ». Son
+// bouton d'heure a la couleur de son propre fond : l'horloge était invisible.
+.vue-date-time-picker__wrapper .dp__menu .dp__btn.dp__button.dp__button_bottom {
+	color: var(--color-primary-element-light-text);
 }
 </style>

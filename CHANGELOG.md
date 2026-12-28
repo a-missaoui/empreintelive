@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.0 – 2026-12-28
+
+### Changed
+- **The EMPREINTE Live page puts your meetings first.** The meeting in progress and its "Join" button are at the top, followed by today's meetings, the upcoming ones, and the ended ones, folded. The page uses the full width of the window, and the EMPREINTE account is in a menu at the top right.
+- **A new meeting is created in a dialog.** Dates follow the Nextcloud language and are filled in (next half hour, for one hour), the end follows the start, and the description is optional.
+- **The address follows the meeting.** Opening a meeting adds `?live=<id>` to the address: the browser's "Back" button returns to the list, and reloading the page opens the same meeting again.
+- **End of a meeting.** When the meeting ends, Nextcloud shows its own screen, with a button back to the meetings and access to the documents and the recording.
+
+### Fixed
+- **The page scrolled down to the meeting list during a meeting.** The list was displayed below the open meeting. Only one of the two is displayed now.
+- **A meeting ended by its organizer stayed "in progress" until its planned end time.** It is now listed with the ended meetings as soon as it is over.
+- **Events of a disconnected account could come back.** Synchronisation now runs one at a time for each user, and stops if the account was disconnected or changed in the meantime.
+- **Notes written under the meeting link were lost.** Changing the event sent the meeting a description without the text placed below the link. Only the link line is removed now.
+- **A meeting without an end time lasts one hour everywhere.** It used to be created at EMPREINTE with an end equal to its start. Events that carry a duration instead of an end time are also read correctly.
+
+### Security
+- **EMPREINTE tokens are encrypted in the database.** Tokens already stored are encrypted the first time they are read, and nobody is disconnected. If a token can no longer be decrypted (the instance secret has changed, for example), the user is asked to connect again.
+- **Disconnecting revokes both tokens.** The access token and the refresh token are revoked at EMPREINTE, and a failed revocation is logged. The local disconnection takes place first, in all cases.
+- **Only the calendar's owner acts on the meeting.** In a shared calendar, a change or a deletion made by a colleague stays in the calendar and no longer reaches the EMPREINTE meeting. Actions on a meeting are logged with who made them.
+- **Only the participant link is written in the calendar event.** When a meeting has no participant link, no event is created, and the reason is logged.
+- **Logs carry neither tokens nor organizer links.** Network errors are logged without the content of the request.
+
 ## 1.2.2 – 2026-10-13
 
 ### Changed

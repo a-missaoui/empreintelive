@@ -28,6 +28,7 @@ use DateTimeZone;
 use OCA\EmpreinteLive\AppInfo\Application;
 use OCA\EmpreinteLive\Exception\NotConnectedException;
 use OCA\EmpreinteLive\Service\MeetingCreationService;
+use OCA\EmpreinteLive\Service\MeetingLink;
 use OCA\EmpreinteLive\Service\TokenService;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IConfig;
@@ -141,11 +142,9 @@ class MeetingBotHandler {
 		$when = $this->dateFormatter->formatDateTime($command->start->getTimestamp(), 'medium', 'short', $timeZone, $l);
 		$lines = ['**' . $title . '** · ' . $when];
 
-		$participant = $live['participant_url'] ?? null;
 		// Lien seul sur sa ligne : Talk l'affiche en carte de reunion.
-		$lines[] = is_string($participant) && $participant !== ''
-			? $participant
-			: $l->t('The meeting was created. Its link is on the EMPREINTE Live page.');
+		$lines[] = MeetingLink::participant($live)
+			?? $l->t('The meeting was created. Its link is on the EMPREINTE Live page.');
 
 		$liveId = isset($live['id']) ? (string)$live['id'] : '';
 		if ($liveId !== '' && $roomToken !== '') {

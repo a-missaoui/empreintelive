@@ -55,8 +55,25 @@ class EmpreinteApiServiceTest extends TestCase {
 		$this->assertSame('POST', $captured['method']);
 		$this->assertSame('T', $captured['body']['title']);
 		$this->assertSame('2026-01-01T10:00:00Z', $captured['body']['dateStartDiffusion']);
-		// endTime absent -> retombe sur startTime
-		$this->assertSame('2026-01-01T10:00:00Z', $captured['body']['dateEndDiffusion']);
+		// endTime absent -> une heure apres le debut
+		$this->assertSame('2026-01-01T11:00:00+00:00', $captured['body']['dateEndDiffusion']);
+	}
+
+	/** L'API refuse une description vide, a la creation comme a la mise a jour. */
+	public function testEmptyDescriptionIsReplacedByTheTitle(): void {
+		$sent = [];
+		$this->client->method('request')->willReturnCallback(
+			function (string $path, string $method, $body) use (&$sent): array {
+				$sent[] = $body['description'];
+				return ['status' => 200, 'body' => ['data' => ['id' => 42]], 'location' => null];
+			}
+		);
+
+		$this->api->createLive('u', ['title' => 'T', 'description' => '']);
+		$this->api->updateLive('u', '42', ['title' => 'T', 'description' => "  \n"]);
+		$this->api->updateLive('u', '42', ['title' => 'T', 'description' => 'Ordre du jour']);
+
+		$this->assertSame(['T', 'T', 'Ordre du jour'], $sent);
 	}
 
 	public function testDeleteLiveSucceedsOn2xx(): void {
@@ -159,5 +176,40 @@ class EmpreinteApiServiceTest extends TestCase {
 		$this->expectException(\RuntimeException::class);
 		$this->expectExceptionMessage('user not found');
 		$this->api->deleteLive('u', '42');
+	}
+
+	/**
+	 * Une heure sans fin utilisable, a la creation comme a la mise a jour ; une fin
+	 * valide part telle quelle.
+	 *
+	 * @dataProvider endTimes
+	 */
+	public function testEndTimeSentToTheApi(?string $start, ?string $end, ?string $expected): void {
+		$sent = [];
+		$this->client->method('request')->willReturnCallback(
+			function (string $path, string $method, $body) use (&$sent): array {
+				$sent[] = $body['dateEndDiffusion'];
+				return ['status' => 200, 'body' => ['data' => ['id' => 42]], 'location' => null];
+			}
+		);
+		$data = ['title' => 'T', 'startTime' => $start, 'endTime' => $end];
+
+		$this->api->createLive('u', $data);
+		$this->api->updateLive('u', '42', $data);
+
+		$this->assertSame([$expected, $expected], $sent);
+	}
+
+	public static function endTimes(): array {
+		return [
+			'absente' => ['2026-01-01T10:00:00Z', null, '2026-01-01T11:00:00+00:00'],
+			'vide' => ['2026-01-01T10:00:00Z', '', '2026-01-01T11:00:00+00:00'],
+			'egale au debut' => ['2026-01-01T10:00:00Z', '2026-01-01T10:00:00Z', '2026-01-01T11:00:00+00:00'],
+			'egale, autre fuseau' => ['2026-01-01T10:00:00Z', '2026-01-01T12:00:00+02:00', '2026-01-01T11:00:00+00:00'],
+			'avant le debut' => ['2026-01-01T10:00:00Z', '2026-01-01T09:00:00Z', '2026-01-01T11:00:00+00:00'],
+			'fuseau du debut conserve' => ['2026-01-01T10:00:00+02:00', null, '2026-01-01T11:00:00+02:00'],
+			'valide' => ['2026-01-01T10:00:00Z', '2026-01-01T10:30:00Z', '2026-01-01T10:30:00Z'],
+			'debut absent' => [null, null, null],
+		];
 	}
 }

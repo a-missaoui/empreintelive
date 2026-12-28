@@ -53,7 +53,12 @@ class OAuthController extends Controller {
 	}
 
 	#[NoAdminRequired]
-	public function register(string $email = '', string $password = '', string $name = ''): JSONResponse {
+	public function register(
+		string $email = '',
+		#[\SensitiveParameter]
+		string $password = '',
+		string $name = '',
+	): JSONResponse {
 		try {
 			$body = $this->oauthService->register($this->userId(), $email, $password, $name);
 			return new JSONResponse(['success' => true, 'user' => $body]);

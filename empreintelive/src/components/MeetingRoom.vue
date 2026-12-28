@@ -23,7 +23,9 @@
 				{{ t('empreintelive', 'Back to video meetings') }}
 			</NcButton>
 
-			<span class="ec-room__title">{{ title }}</span>
+			<h2 ref="title" class="ec-room__title" tabindex="-1">
+				{{ title }}
+			</h2>
 
 			<span v-if="saving" class="ec-room__saving" role="status">
 				<NcLoadingIcon :size="16" />
@@ -41,7 +43,7 @@
 			</NcButton>
 
 			<NcButton
-				v-if="url"
+				v-if="url && !ended"
 				variant="tertiary"
 				:aria-label="t('empreintelive', 'Full screen')"
 				:title="t('empreintelive', 'Full screen')"
@@ -52,7 +54,7 @@
 			</NcButton>
 
 			<NcButton
-				v-if="url"
+				v-if="url && !ended"
 				variant="tertiary"
 				:href="url"
 				target="_blank"
@@ -66,8 +68,11 @@
 
 		<div class="ec-room__body">
 			<div class="ec-room__stage">
+				<!-- L'iframe reste chargée, masquée : le studio peut encore avoir un
+				     enregistrement à nous confier après la fin de la réunion. -->
 				<iframe
 					v-if="url"
+					v-show="!ended"
 					ref="frame"
 					:src="url"
 					:title="title"
@@ -82,6 +87,13 @@
 						<VideoOff />
 					</template>
 				</NcEmptyContent>
+
+				<MeetingEnded
+					v-if="ended"
+					:liveId="liveId"
+					:saving="saving"
+					:recordingPath="recordingPath"
+					@close="$emit('close')" />
 			</div>
 
 			<aside v-if="showPanel" class="ec-room__aside">
@@ -107,6 +119,7 @@ import Fullscreen from 'vue-material-design-icons/Fullscreen.vue'
 import OpenInNew from 'vue-material-design-icons/OpenInNew.vue'
 import VideoOff from 'vue-material-design-icons/VideoOff.vue'
 import DocumentsPanel from './DocumentsPanel.vue'
+import MeetingEnded from './MeetingEnded.vue'
 import api from '../services/api.js'
 import { downloadBlob, uploadRecording } from '../services/recordingUpload.js'
 import { createRecordingBridge, recordingFileName } from '../utils/recordingBridge.js'
@@ -119,6 +132,7 @@ export default {
 		NcEmptyContent,
 		NcLoadingIcon,
 		DocumentsPanel,
+		MeetingEnded,
 		ArrowLeft,
 		DockRight,
 		Fullscreen,
@@ -141,6 +155,10 @@ export default {
 			// Envois d'enregistrements en cours (plusieurs arrêts successifs possibles).
 			uploads: 0,
 			savingRatio: 0,
+			// Fin de réunion signalée par le studio.
+			ended: false,
+			// Chemin du dernier enregistrement déposé dans Files.
+			recordingPath: '',
 		}
 	},
 
@@ -181,9 +199,12 @@ export default {
 			allowedOrigins: loadState('empreintelive', 'meeting-origins', []),
 			hostName: 'Nextcloud',
 			onRecording: (recording) => this.saveRecording(recording),
+			onEnded: () => { this.ended = true },
 		})
 		window.addEventListener('message', this.onMessage)
 		window.addEventListener('beforeunload', this.onBeforeUnload)
+		// Changement d'écran : le lecteur d'écran annonce la réunion ouverte.
+		this.$refs.title?.focus()
 	},
 
 	beforeUnmount() {
@@ -211,6 +232,7 @@ export default {
 					name,
 					onProgress: (ratio) => { this.savingRatio = ratio },
 				})
+				this.recordingPath = path
 				showSuccess(this.t('empreintelive', 'Recording saved in {path}', { path }))
 				this.$refs.panel?.reload()
 			} catch {
@@ -243,6 +265,8 @@ export default {
 	/* Le parent (.ec-root--room) porte la hauteur ; on la remplit. */
 	height: 100%;
 	min-height: 0;
+	/* La page ne défile jamais en salle : seuls l'iframe et le panneau défilent. */
+	overflow: hidden;
 }
 
 .ec-room__bar {
@@ -255,8 +279,11 @@ export default {
 }
 
 .ec-room__title {
+	font-size: 1em;
 	font-weight: 600;
+	margin-block: 0;
 	margin-inline: 8px auto;
+	outline: none;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -307,6 +334,7 @@ export default {
 	padding: 12px;
 	overflow-y: auto;
 	overflow-x: hidden;
+	overscroll-behavior: contain;
 }
 
 .ec-room__aside-title {
@@ -320,11 +348,11 @@ export default {
 	}
 
 	.ec-room__stage {
-		min-height: 60vh;
+		flex: 1 1 65%;
 	}
 
 	.ec-room__aside {
-		flex: 0 0 auto;
+		flex: 0 1 35%;
 	}
 }
 </style>

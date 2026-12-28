@@ -6,9 +6,14 @@ les autoloaders `OCP\*` / `Sabre\*` + des mocks).
 ## Couverture
 
 - `Unit/Service/TokenServiceTest.php` — stockage/lecture des tokens, calcul de
-  `expires_at`, logique d'expiration (leeway).
+  `expires_at`, logique d'expiration (leeway), chiffrement en base, reprise des
+  anciens tokens en clair, donnée illisible.
 - `Unit/Service/OAuthServiceTest.php` — `codeChallenge` PKCE (vecteur RFC 7636),
-  `login` (succès / erreurs), `connect` (flux complet + rejet sur `state` altéré).
+  `login` (succès / erreurs), `connect` (flux complet + rejet sur `state` altéré),
+  `logout` (révocation des deux tokens, échec journalisé).
+- `Unit/Service/EmpreinteClientTest.php` — une panne réseau n'expose jamais le token.
+- `Unit/Service/LiveCalendarSyncServiceTest.php` — verrou par utilisateur,
+  déconnexion ou changement de compte pendant une réconciliation.
 - `Unit/Service/EmpreinteApiServiceTest.php` — normalisation des réponses Live,
   mapping du payload, retry automatique après refresh sur 401.
 - `Unit/Service/CalendarEventServiceTest.php` — écriture / mise à jour / suppression
@@ -36,7 +41,8 @@ les autoloaders `OCP\*` / `Sabre\*` + des mocks).
 - `Unit/Talk/TalkBotTest.php` — sans Talk, aucun enregistrement ni réglage.
 - `Unit/Listener/CalendarObjectListenerTest.php` — dispatch selon l'événement
   (corbeille / suppression / édition), `userId` depuis le `principaluri`,
-  événement non concerné ignoré.
+  événement non concerné ignoré, propriétaire / collègue / absence de session,
+  fin par `DTEND` ou `DURATION`, retrait de la ligne du lien.
 
 ## Lancer les tests
 

@@ -10,9 +10,12 @@ import {
 	defaultEnd,
 	endOf,
 	extensionOf,
+	groupMeetings,
 	isConvertible,
+	meetingId,
 	meetingStatus,
 	meetingWhen,
+	nextHalfHour,
 	participantLink,
 	sortMeetings,
 	startOf,
@@ -73,6 +76,12 @@ describe('état d\'une réunion', () => {
 		['après la fin', '2026-09-18T11:01:00Z', 'past'],
 	])('%s -> %s', (_, now, expected) => {
 		expect(meetingStatus(m, at(now))).toBe(expected)
+	})
+
+	it("terminée par l'organisateur, elle est passée avant son heure de fin", () => {
+		expect(meetingStatus({ ...m, status: 1 }, at('2026-09-18T10:30:00Z'))).toBe('past')
+		expect(meetingStatus({ ...m, status: 0 }, at('2026-09-18T10:30:00Z'))).toBe('live')
+		expect(groupMeetings([{ ...m, status: 1 }], at('2026-09-18T10:30:00Z'))).toMatchObject({ live: [], past: [{ status: 1 }] })
 	})
 
 	it('sans date de fin, une réunion commencée reste en cours', () => {
@@ -170,5 +179,48 @@ describe('réunion sans heure de fin', () => {
 
 	it('defaultEnd ajoute une heure', () => {
 		expect(defaultEnd(new Date(start)).getTime()).toBe(at(start) + 3600000)
+	})
+})
+
+describe('groupMeetings', () => {
+	const now = new Date(2026, 11, 28, 10, 0).getTime()
+	const local = (day, h, extra = {}) => meeting(new Date(2026, 11, day, h).toISOString(), new Date(2026, 11, day, h + 1).toISOString(), extra)
+
+	it('sépare en cours, aujourd\'hui, à venir et terminées, sans doublon', () => {
+		const live = meeting(new Date(2026, 11, 28, 9, 30).toISOString(), new Date(2026, 11, 28, 10, 30).toISOString())
+		const today = local(28, 15)
+		const tomorrow = local(29, 9)
+		const past = local(28, 7)
+		const undated = { title: 'Sans date' }
+		expect(groupMeetings([undated, past, tomorrow, today, live], now)).toEqual({
+			live: [live],
+			today: [today],
+			upcoming: [tomorrow, undated],
+			past: [past],
+		})
+	})
+
+	it('trie chaque groupe : la plus proche d\'abord', () => {
+		const a = local(30, 9)
+		const b = local(29, 9)
+		expect(groupMeetings([a, b], now).upcoming).toEqual([b, a])
+	})
+})
+
+describe('nextHalfHour', () => {
+	it.each([
+		[[10, 0], [10, 30]],
+		[[10, 29], [10, 30]],
+		[[10, 30], [11, 0]],
+		[[23, 45], [0, 0]],
+	])('%j → %j', ([h, m], [eh, em]) => {
+		const date = nextHalfHour(new Date(2026, 11, 28, h, m, 12).getTime())
+		expect([date.getHours(), date.getMinutes(), date.getSeconds()]).toEqual([eh, em, 0])
+	})
+})
+
+describe('meetingId', () => {
+	it.each([[{ id: 5 }, '5'], [{ liveId: 6 }, '6'], [{ live_id: '7' }, '7'], [null, null]])('%j → %s', (m, id) => {
+		expect(meetingId(m)).toBe(id)
 	})
 })

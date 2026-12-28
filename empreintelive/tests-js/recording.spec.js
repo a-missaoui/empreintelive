@@ -20,14 +20,16 @@ const ORIGIN = 'https://join.empreinte.live'
 function setup() {
 	const frame = { postMessage: vi.fn() }
 	const onRecording = vi.fn()
+	const onEnded = vi.fn()
 	const handle = createRecordingBridge({
 		getFrameWindow: () => frame,
 		allowedOrigins: [ORIGIN],
 		hostName: 'Nextcloud',
 		onRecording,
+		onEnded,
 	})
 	const send = (data, { origin = ORIGIN, source = frame } = {}) => handle({ data: { protocol: PROTOCOL, version: VERSION, ...data }, origin, source })
-	return { frame, onRecording, send }
+	return { frame, onEnded, onRecording, send }
 }
 
 describe('recordingBridge', () => {
@@ -47,6 +49,19 @@ describe('recordingBridge', () => {
 		const { frame, send } = setup()
 		send({ type: 'hello' }, { source: {} })
 		expect(frame.postMessage).not.toHaveBeenCalled()
+	})
+
+	it('signale la fin de réunion', () => {
+		const { onEnded, send } = setup()
+		send({ type: 'ended' })
+		expect(onEnded).toHaveBeenCalledOnce()
+	})
+
+	it('ignore une fin de réunion venue d\'ailleurs', () => {
+		const { onEnded, send } = setup()
+		send({ type: 'ended' }, { origin: 'https://evil.test' })
+		send({ type: 'ended' }, { source: {} })
+		expect(onEnded).not.toHaveBeenCalled()
 	})
 
 	it('accuse réception puis transmet l\'enregistrement', () => {

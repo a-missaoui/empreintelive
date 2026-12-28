@@ -68,7 +68,7 @@ class CalendarEventServiceTest extends TestCase {
 
 		$svc = new CalendarEventService($manager, $dav, $this->createMock(IUserManager::class), new SyncGuard(), $this->createMock(LoggerInterface::class));
 		$uid = $svc->createEventForLive('u',
-			['url' => 'https://meet.empreinte.live/274'],
+			['participant_url' => 'https://meet.empreinte.live/274'],
 			['title' => 'T', 'startTime' => '2026-01-01T10:00:00Z', 'endTime' => '2026-01-01T11:00:00Z'],
 		);
 
@@ -113,7 +113,7 @@ class CalendarEventServiceTest extends TestCase {
 		);
 
 		$svc = new CalendarEventService($manager, $dav, $this->createMock(IUserManager::class), new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$uid = $svc->createEventForLive('u', ['url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']);
+		$uid = $svc->createEventForLive('u', ['participant_url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']);
 
 		$this->assertSame('uid-2', $uid);
 	}
@@ -130,7 +130,7 @@ class CalendarEventServiceTest extends TestCase {
 		$dav->method('createCalendar')->willThrowException(new \RuntimeException('boom'));
 
 		$svc = new CalendarEventService($manager, $dav, $this->createMock(IUserManager::class), new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$uid = $svc->createEventForLive('u', ['url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']);
+		$uid = $svc->createEventForLive('u', ['participant_url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']);
 
 		$this->assertSame('uid-3', $uid);
 	}
@@ -143,7 +143,7 @@ class CalendarEventServiceTest extends TestCase {
 		$dav->method('createCalendar')->willThrowException(new \RuntimeException('boom'));
 
 		$svc = new CalendarEventService($manager, $dav, $this->createMock(IUserManager::class), new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$this->assertNull($svc->createEventForLive('u', [], ['startTime' => '2026-01-01T10:00:00Z']));
+		$this->assertNull($svc->createEventForLive('u', ['participant_url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']));
 	}
 
 	public function testAttendeesAddedWithOrganizerWhenUserHasEmail(): void {
@@ -171,7 +171,7 @@ class CalendarEventServiceTest extends TestCase {
 		$users->method('get')->with('u')->willReturn($user);
 
 		$svc = new CalendarEventService($manager, $this->createMock(CalDavBackend::class), $users, new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$uid = $svc->createEventForLive('u', ['url' => 'x'], [
+		$uid = $svc->createEventForLive('u', ['participant_url' => 'x'], [
 			'startTime' => '2026-01-01T10:00:00Z',
 			'attendees' => ['alice@corp.fr', 'ALICE@corp.fr', 'me@corp.fr', 'bob@corp.fr', 'not-an-email'],
 		]);
@@ -203,7 +203,7 @@ class CalendarEventServiceTest extends TestCase {
 		$users->method('get')->willReturn($user);
 
 		$svc = new CalendarEventService($manager, $this->createMock(CalDavBackend::class), $users, new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$uid = $svc->createEventForLive('u', ['url' => 'x'], [
+		$uid = $svc->createEventForLive('u', ['participant_url' => 'x'], [
 			'startTime' => '2026-01-01T10:00:00Z',
 			'attendees' => ['alice@corp.fr'],
 		]);
@@ -253,6 +253,103 @@ class CalendarEventServiceTest extends TestCase {
 		$dav->method('createCalendar')->willThrowException(new \RuntimeException('boom'));
 
 		$svc = new CalendarEventService($manager, $dav, $this->createMock(IUserManager::class), new SyncGuard(), $this->createMock(LoggerInterface::class));
-		$this->assertNull($svc->createEventForLive('u', ['url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']));
+		$this->assertNull($svc->createEventForLive('u', ['participant_url' => 'x'], ['startTime' => '2026-01-01T10:00:00Z']));
+	}
+
+	/** Service ecrivant dans le calendrier dedie ; $written recoit ce que porte l'evenement. */
+	private function serviceCapturing(array &$written, ?LoggerInterface $logger = null): CalendarEventService {
+		$empreinte = $this->calendar('empreinte-live');
+		$manager = $this->createMock(IManager::class);
+		$manager->method('getCalendarsForPrincipal')->willReturn([$empreinte]);
+		$manager->method('createEventBuilder')->willReturnCallback(function () use (&$written): ICalendarEventBuilder {
+			$event = [];
+			$builder = $this->createMock(ICalendarEventBuilder::class);
+			foreach (['setStartDate', 'setEndDate', 'setDescription', 'setLocation'] as $setter) {
+				$builder->method($setter)->willReturnCallback(function ($value) use (&$event, $setter, $builder) {
+					$event[$setter] = $value;
+					return $builder;
+				});
+			}
+			$builder->method('createInCalendar')->willReturnCallback(function () use (&$event, &$written): string {
+				$written[] = $event;
+				return 'uid';
+			});
+			return $builder;
+		});
+		return new CalendarEventService(
+			$manager,
+			$this->createMock(CalDavBackend::class),
+			$this->createMock(IUserManager::class),
+			new SyncGuard(),
+			$logger ?? $this->createMock(LoggerInterface::class),
+		);
+	}
+
+	/** @dataProvider livesWithoutParticipantLink */
+	public function testNoEventWithoutParticipantLink(array $live): void {
+		$written = [];
+		$logged = [];
+		$logger = $this->createMock(LoggerInterface::class);
+		$logger->expects($this->exactly(2))->method('warning')->willReturnCallback(
+			function (string $message, array $context) use (&$logged): void {
+				$logged[] = $message . json_encode($context);
+			}
+		);
+		$svc = $this->serviceCapturing($written, $logger);
+
+		$this->assertNull($svc->createEventForLive('u', $live, ['startTime' => '2026-01-01T10:00:00Z']));
+		$this->assertSame(0, $svc->backfillMissingEvents('u', [$live]));
+
+		$this->assertSame([], $written);
+		$this->assertStringContainsString('401', $logged[0]);
+		$this->assertStringNotContainsString('ORGA', implode('', $logged), 'aucun lien dans les logs');
+	}
+
+	public static function livesWithoutParticipantLink(): array {
+		$link = 'https://join.empreinte.live/fr?room=401-x&token=ORGA';
+		return [
+			'admin_url' => [['id' => 401, 'admin_url' => $link]],
+			'url' => [['id' => 401, 'url' => $link]],
+			'organiserUrl' => [['id' => 401, 'organiserUrl' => $link]],
+			'participant vide' => [['id' => 401, 'participant_url' => '', 'url' => $link, 'admin_url' => $link]],
+		];
+	}
+
+	public function testCamelCaseParticipantLinkIsAccepted(): void {
+		$written = [];
+		$this->serviceCapturing($written)->createEventForLive(
+			'u', ['participantUrl' => 'https://p', 'url' => 'https://orga'], ['startTime' => '2026-01-01T10:00:00Z'],
+		);
+		$this->assertSame('https://p', $written[0]['setLocation']);
+		$this->assertSame('Visioconférence EMPREINTE : https://p', $written[0]['setDescription']);
+	}
+
+	public function testBackfillDoesNotRepublishAnOldLinkLine(): void {
+		$written = [];
+		$this->serviceCapturing($written)->backfillMissingEvents('u', [[
+			'id' => 401,
+			'participant_url' => 'https://p',
+			'description' => "Ordre du jour\n\nVisioconférence EMPREINTE : https://orga",
+			'dateStartDiffusion' => '2026-01-01T10:00:00Z',
+		]]);
+		$this->assertSame("Ordre du jour\n\nVisioconférence EMPREINTE : https://p", $written[0]['setDescription']);
+	}
+
+	/** @dataProvider eventEnds */
+	public function testEventEnd(?string $end, string $expected): void {
+		$written = [];
+		$this->serviceCapturing($written)->createEventForLive(
+			'u', ['participant_url' => 'https://p'], ['startTime' => '2026-01-01T10:00:00Z', 'endTime' => $end],
+		);
+		$this->assertSame($expected, $written[0]['setEndDate']->format('H:i'));
+	}
+
+	public static function eventEnds(): array {
+		return [
+			'absente' => [null, '11:00'],
+			'egale au debut' => ['2026-01-01T10:00:00Z', '11:00'],
+			'avant le debut' => ['2026-01-01T09:00:00Z', '11:00'],
+			'valide' => ['2026-01-01T10:30:00Z', '10:30'],
+		];
 	}
 }

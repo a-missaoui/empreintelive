@@ -67,11 +67,17 @@ export function defaultEnd(start) {
 }
 
 /**
+ * Une réunion que l'organisateur a terminée (`status: 1` côté EMPREINTE) est
+ * passée, même avant son heure de fin.
+ *
  * @param {object} m - La réunion.
  * @param {number} now - Instant de référence, en millisecondes.
  * @return {'live'|'upcoming'|'past'|'unknown'}
  */
 export function meetingStatus(m, now) {
+	if (m?.status === 1) {
+		return 'past'
+	}
 	const start = startOf(m)
 	if (!start) {
 		return 'unknown'
@@ -157,6 +163,51 @@ export function sortMeetings(meetings, now) {
 		const tb = startOf(b)?.getTime() ?? 0
 		return sa === 'past' ? tb - ta : ta - tb
 	})
+}
+
+/**
+ * Répartition de la page des réunions. Une réunion en cours est mise en avant et
+ * n'apparaît que là ; une réunion sans date reste visible, avec celles à venir.
+ *
+ * @param {object[]} meetings - Les réunions.
+ * @param {number} now - Instant de référence, en millisecondes.
+ * @return {{live: object[], today: object[], upcoming: object[], past: object[]}}
+ */
+export function groupMeetings(meetings, now) {
+	const groups = { live: [], today: [], upcoming: [], past: [] }
+	const today = new Date(now).toDateString()
+	for (const m of sortMeetings(meetings, now)) {
+		const status = meetingStatus(m, now)
+		if (status === 'live' || status === 'past') {
+			groups[status].push(m)
+		} else {
+			groups[startOf(m)?.toDateString() === today ? 'today' : 'upcoming'].push(m)
+		}
+	}
+	return groups
+}
+
+/**
+ * Début proposé pour une nouvelle réunion : la prochaine demi-heure.
+ *
+ * @param {number} now - Instant de référence, en millisecondes.
+ * @return {Date}
+ */
+export function nextHalfHour(now) {
+	const date = new Date(now)
+	date.setMinutes(date.getMinutes() < 30 ? 30 : 60, 0, 0)
+	return date
+}
+
+/**
+ * Identifiant, quelle que soit la forme renvoyée par l'API.
+ *
+ * @param {object} m - La réunion.
+ * @return {string|null}
+ */
+export function meetingId(m) {
+	const id = m?.id ?? m?.liveId ?? m?.live_id ?? null
+	return id === null ? null : String(id)
 }
 
 /**

@@ -62,7 +62,7 @@ Layered design: *thin* Controllers → *business* Services → HTTP client.
 | `Controller/AttendeeController.php` | `/attendees/search` — participant autocomplete. Delegates to `ContactSearchService`. |
 | `Service/OAuthService.php` | Full OAuth flow: register / login / **authorize + approve + connect (PKCE)** / refresh / revoke. |
 | `Service/EmpreinteApiService.php` | Lives business logic: create/update/delete/get/list + invitations. Auto-retry on 401. |
-| `Service/TokenService.php` | Per-user token storage (`IConfig`), expiry computation, `hasScopedToken()`. |
+| `Service/TokenService.php` | Per-user token storage (`IConfig`), encrypted with `ICrypto`; expiry computation, `hasScopedToken()`. |
 | `Service/EmpreinteClient.php` | Low-level HTTP client (no business logic). |
 | `Service/CalendarEventService.php` | Writes / updates / deletes the mirror event in the calendar (inverse flow, see §2.4). |
 | `Service/ContactSearchService.php` | User / contact search via `OCP\Contacts` (participant autocomplete). |
@@ -91,7 +91,7 @@ Layered design: *thin* Controllers → *business* Services → HTTP client.
 | POST | `/oauth/authorize`| Step 1/2: returns the **scopes** to display on the consent screen |
 | POST | `/oauth/approve`  | Step 2/2: consent granted → continue the PKCE flow |
 | POST | `/oauth/connect`  | **PKCE** → `live:*` scoped token, then calendar **reconciliation** |
-| POST | `/oauth/logout`   | Revoke + delete the local token |
+| POST | `/oauth/logout`   | Delete the local tokens, then revoke them (access and refresh) |
 | GET  | `/lives`          | List meetings |
 | POST | `/lives`          | Create a meeting |
 | PUT  | `/lives/{id}`     | Update |
@@ -145,8 +145,12 @@ Common steps:
 2. It extracts the `liveId` via `EmpreinteLiveId` (searching in
    `X-EMPREINTE-ADMIN-URL`, `X-EMPREINTE-PARTICIPANT-URL`, `LOCATION`, `DESCRIPTION`);
    an event without a `liveId` is ignored.
-3. It derives the `userId` from the `principaluri` (`principals/users/{uid}`).
-4. It calls the matching Live service.
+3. It derives the calendar's owner from the `principaluri` (`principals/users/{uid}`).
+4. It compares the owner with the user of the current session. **Only the owner acts
+   on the meeting**: a change made by a colleague in a shared calendar, or without a
+   session (background job, trash purge), is logged and goes no further. The event
+   can then differ from the EMPREINTE meeting.
+5. It calls the matching Live service.
 
 We **also listen to the trash** so the meeting disappears as soon as the event is
 trashed (display consistency). The listener is **best-effort**: any error is logged
@@ -178,9 +182,9 @@ created (the failure is logged, `eventCreated = false`). **The official Calendar
 never modified.**
 
 > **Participant link in the event:** the calendar event always carries the
-> **participant** link (`participant_url`), for the creator too. The event is sent
-> as it is to the invitees by the calendar, so the **organizer** link (`admin_url`,
-> meeting control) is never written in it. The creator joins as organizer from the
+> **participant** link (`participant_url`), for the creator too. Without it, no event
+> is created. The event is sent as it is to the invitees by the calendar, so the
+> **organizer** link (`admin_url`, meeting control) is never written in it. The creator joins as organizer from the
 > EMPREINTE Live page.
 
 ### 2.5 Reconciliation: the calendar reflects the connected account
@@ -202,6 +206,11 @@ Guarantees:
 - **Best-effort**: `reconcile()` never fails the connection, and if the `/lives`
   list could not be fetched, **nothing is pruned** (no wiping based on a
   partial/erroneous list).
+- **One synchronisation at a time per user**: reconciliation and the clean-up at
+  disconnection share an exclusive lock (`ILockingProvider`,
+  `empreintelive:sync:<uid>`). `/lives` is called before taking it. Once the lock is
+  held, the connection state is read again from the database: if the account was
+  disconnected or changed in the meantime, nothing is written.
 
 ---
 

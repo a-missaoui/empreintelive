@@ -18,6 +18,11 @@ declare(strict_types=1);
  * pour que la suppression cote UI se propage immediatement, comme le faisait la
  * version calendrier d'origine.
  *
+ * Seul le proprietaire du calendrier agit sur la reunion : un collegue qui peut
+ * ecrire dans un calendrier partage ne doit pas agir avec le compte EMPREINTE du
+ * proprietaire. Sans session (tache de fond, purge de la corbeille), rien non plus :
+ * la reunion a deja ete supprimee a la mise en corbeille.
+ *
  * @template-implements IEventListener<Event>
  */
 
@@ -25,6 +30,7 @@ namespace OCA\EmpreinteLive\Listener;
 
 use OCA\EmpreinteLive\Service\EmpreinteApiService;
 use OCA\EmpreinteLive\Service\EmpreinteLiveId;
+use OCA\EmpreinteLive\Service\MeetingLink;
 use OCA\EmpreinteLive\Service\SyncGuard;
 use OCP\Calendar\Events\AbstractCalendarObjectEvent;
 use OCP\Calendar\Events\CalendarObjectDeletedEvent;
@@ -32,7 +38,9 @@ use OCP\Calendar\Events\CalendarObjectMovedToTrashEvent;
 use OCP\Calendar\Events\CalendarObjectUpdatedEvent;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
+use OCP\IUserSession;
 use Psr\Log\LoggerInterface;
+use Sabre\VObject\Component;
 use Sabre\VObject\Reader;
 use Throwable;
 use function is_string;
@@ -44,6 +52,7 @@ class CalendarObjectListener implements IEventListener {
 	public function __construct(
 		private EmpreinteApiService $api,
 		private SyncGuard $syncGuard,
+		private IUserSession $userSession,
 		private LoggerInterface $logger,
 	) {
 	}
@@ -74,22 +83,18 @@ class CalendarObjectListener implements IEventListener {
 	/** Supprime le Live EMPREINTE associe a l'evenement corbeille/supprime. */
 	private function handleDeletion(AbstractCalendarObjectEvent $event): void {
 		[$liveId, $userId] = $this->resolveLiveAndUser($event);
-		if ($liveId === null || $userId === null) {
+		if ($liveId === null || $userId === null || !$this->isOwnerAction('delete', $userId, $liveId)) {
 			return;
 		}
 
 		$this->api->deleteLive($userId, $liveId);
-		$this->logger->info('Live EMPREINTE supprime suite a la suppression de l\'evenement', [
-			'app' => self::APP,
-			'liveId' => $liveId,
-			'user' => $userId,
-		]);
+		$this->logger->info('Live EMPREINTE supprime suite a la suppression de l\'evenement', $this->logContext('delete', $userId, $liveId));
 	}
 
 	/** Met a jour le Live EMPREINTE (dates, titre, description) apres modification. */
 	private function handleUpdate(AbstractCalendarObjectEvent $event): void {
 		[$liveId, $userId] = $this->resolveLiveAndUser($event);
-		if ($liveId === null || $userId === null) {
+		if ($liveId === null || $userId === null || !$this->isOwnerAction('update', $userId, $liveId)) {
 			return;
 		}
 
@@ -100,11 +105,34 @@ class CalendarObjectListener implements IEventListener {
 		}
 
 		$this->api->updateLive($userId, $liveId, $data);
-		$this->logger->info('Live EMPREINTE mis a jour suite a la modification de l\'evenement', [
+		$this->logger->info('Live EMPREINTE mis a jour suite a la modification de l\'evenement', $this->logContext('update', $userId, $liveId));
+	}
+
+	/** Vrai si l'utilisateur de la session est le proprietaire du calendrier. */
+	private function isOwnerAction(string $action, string $owner, string $liveId): bool {
+		if ($this->actor() === $owner) {
+			return true;
+		}
+		$this->logger->info('Live EMPREINTE inchange : action non faite par le proprietaire du calendrier', $this->logContext($action, $owner, $liveId));
+		return false;
+	}
+
+	/** UID de l'utilisateur a l'origine de l'action, null sans session. */
+	private function actor(): ?string {
+		return $this->userSession->getUser()?->getUID();
+	}
+
+	/**
+	 * @return array<string,?string>
+	 */
+	private function logContext(string $action, string $owner, string $liveId): array {
+		return [
 			'app' => self::APP,
+			'action' => $action,
+			'actor' => $this->actor(),
+			'owner' => $owner,
 			'liveId' => $liveId,
-			'user' => $userId,
-		]);
+		];
 	}
 
 	/**
@@ -149,7 +177,7 @@ class CalendarObjectListener implements IEventListener {
 				'title' => $component->SUMMARY !== null ? (string)$component->SUMMARY : '',
 				'description' => $this->cleanDescription($component->DESCRIPTION !== null ? (string)$component->DESCRIPTION : ''),
 				'startTime' => $this->isoDate($component->DTSTART),
-				'endTime' => $this->isoDate($component->DTEND),
+				'endTime' => $this->endDate($component),
 			];
 		}
 		return null;
@@ -167,11 +195,24 @@ class CalendarObjectListener implements IEventListener {
 		}
 	}
 
+	/**
+	 * Fin de l'evenement : DTEND, ou DTSTART + DURATION (la norme iCalendar permet
+	 * l'un ou l'autre). null si l'evenement ne porte ni l'un ni l'autre.
+	 */
+	private function endDate(Component $event): ?string {
+		if ($event->DTEND !== null || $event->DTSTART === null || $event->DURATION === null) {
+			return $this->isoDate($event->DTEND);
+		}
+		try {
+			return $event->DTSTART->getDateTime()->add($event->DURATION->getDateInterval())->format('c');
+		} catch (Throwable $e) {
+			return null;
+		}
+	}
+
 	/** Retire la ligne "Visioconference EMPREINTE : <url>" ajoutee cote app. */
 	private function cleanDescription(string $description): string {
-		$stripped = preg_replace('/\R*Visioconf\x{00E9}rence EMPREINTE\s*:.*$/su', '', $description);
-		$stripped = trim((string)$stripped);
-		return $stripped !== '' ? $stripped : trim($description);
+		return MeetingLink::stripDescriptionLine($description);
 	}
 
 	/**

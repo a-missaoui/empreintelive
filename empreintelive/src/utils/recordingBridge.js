@@ -14,6 +14,9 @@
  *   page → studio  { type: 'sink', name }
  *   studio → page  { type: 'recording', id, blob, mimeType }
  *   page → studio  { type: 'received', id }   la page devient responsable du fichier
+ *   studio → page  { type: 'ended' }          la réunion est terminée
+ *
+ * Un studio qui n'envoie pas « ended » garde son propre écran de fin.
  */
 
 export const PROTOCOL = 'empreinte-live-recording'
@@ -42,9 +45,10 @@ export function recordingExtension(mimeType) {
  * @param {string[]} options.allowedOrigins origines EMPREINTE autorisées
  * @param {string} options.hostName nom affiché par le studio (« Nextcloud »)
  * @param {(recording: {blob: Blob, mimeType: string, extension: string}) => void} options.onRecording appelé avec l'enregistrement reçu
+ * @param {() => void} [options.onEnded] appelé quand la réunion est terminée
  * @return {(event: MessageEvent) => void} gestionnaire à brancher sur « message »
  */
-export function createRecordingBridge({ getFrameWindow, allowedOrigins, hostName, onRecording }) {
+export function createRecordingBridge({ getFrameWindow, allowedOrigins, hostName, onRecording, onEnded }) {
 	const reply = (event, message) => {
 		event.source.postMessage({ protocol: PROTOCOL, version: VERSION, ...message }, event.origin)
 	}
@@ -63,6 +67,11 @@ export function createRecordingBridge({ getFrameWindow, allowedOrigins, hostName
 
 		if (data.type === 'hello') {
 			reply(event, { type: 'sink', name: hostName })
+			return
+		}
+
+		if (data.type === 'ended') {
+			onEnded?.()
 			return
 		}
 

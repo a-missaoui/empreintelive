@@ -175,12 +175,33 @@ class EmpreinteApiService {
 	 * @return array<string,mixed>
 	 */
 	private function livePayload(array $data): array {
+		$title = $data['title'] ?? 'Untitled Meeting';
+		// L'API refuse une description vide, a la creation comme a la mise a jour :
+		// on envoie alors le titre.
+		$description = trim((string)($data['description'] ?? ''));
 		return [
-			'title' => $data['title'] ?? 'Untitled Meeting',
-			'description' => $data['description'] ?? '',
+			'title' => $title,
+			'description' => $description !== '' ? $description : $title,
 			'dateStartDiffusion' => $data['startTime'] ?? null,
-			'dateEndDiffusion' => $data['endTime'] ?? ($data['startTime'] ?? null),
+			'dateEndDiffusion' => $this->endTime($data),
 		];
+	}
+
+	/**
+	 * Heure de fin a envoyer : celle recue si elle suit le debut, sinon une heure
+	 * apres le debut. Une fin egale au debut donnerait une reunion deja terminee.
+	 *
+	 * @param array<string,mixed> $data
+	 */
+	private function endTime(array $data): ?string {
+		$requested = $data['endTime'] ?? null;
+		$start = MeetingSchedule::parse($data['startTime'] ?? null);
+		if ($start === null) {
+			return $requested; // Sans debut lisible, l'API repond par son propre message.
+		}
+		$end = MeetingSchedule::parse($requested);
+		$effective = MeetingSchedule::end($start, $end);
+		return $effective === $end ? $requested : $effective->format('c');
 	}
 
 	/**

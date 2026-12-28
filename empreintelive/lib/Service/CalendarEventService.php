@@ -62,8 +62,26 @@ class CalendarEventService {
 	 * @param array<string,mixed> $live Reponse normalisee de createLive (url, id...)
 	 * @param array<string,mixed> $data title, description, startTime, endTime (ISO8601)
 	 */
-	public function createEventForLive(string $userId, array $live, array $data): ?string {
+	public function createEventForLive(
+		string $userId,
+		// Porte le lien organisateur : ne doit pas figurer dans une trace journalisee.
+		#[\SensitiveParameter]
+		array $live,
+		array $data,
+	): ?string {
 		try {
+			// Sans lien participant, pas d'evenement : l'app ne pourrait plus le relier
+			// a la reunion, et la synchronisation suivante creerait un doublon.
+			$url = MeetingLink::participant($live);
+			if ($url === null) {
+				$this->logger->warning('Evenement calendrier non cree : reunion sans lien participant', [
+					'app' => self::APP,
+					'user' => $userId,
+					'liveId' => isset($live['id']) ? (string)$live['id'] : null,
+				]);
+				return null;
+			}
+
 			// Calendrier dedie "EMPREINTE Live" (cree si besoin) ; a defaut, on
 			// retombe sur le premier calendrier inscriptible pour ne jamais bloquer.
 			$calendar = $this->empreinteCalendar($userId) ?? $this->firstWritableCalendar($userId);
@@ -75,15 +93,14 @@ class CalendarEventService {
 				return null;
 			}
 
-			$start = $this->parseDate($data['startTime'] ?? null) ?? new DateTimeImmutable();
-			$end = $this->parseDate($data['endTime'] ?? null) ?? $start->modify('+1 hour');
+			$start = MeetingSchedule::parse($data['startTime'] ?? null) ?? new DateTimeImmutable();
+			$end = MeetingSchedule::end($start, MeetingSchedule::parse($data['endTime'] ?? null));
 
-			$url = $this->resolveMeetingUrl($live);
 			$title = trim((string)($data['title'] ?? '')) ?: 'EMPREINTE Live';
-			$description = trim((string)($data['description'] ?? ''));
-			if ($url !== '') {
-				$description = trim($description . "\n\n" . 'Visioconférence EMPREINTE : ' . $url);
-			}
+			// La description enregistree cote EMPREINTE peut deja contenir une ligne de
+			// lien, venue d'un ancien evenement : elle ne doit pas etre republiee.
+			$description = MeetingLink::stripDescriptionLine((string)($data['description'] ?? ''));
+			$description = trim($description . "\n\n" . MeetingLink::descriptionLine($url));
 
 			$builder = $this->calendarManager->createEventBuilder();
 			$builder->setSummary($title);
@@ -93,9 +110,7 @@ class CalendarEventService {
 			$builder->setStartDate($start);
 			$builder->setEndDate($end);
 			$builder->setDescription($description);
-			if ($url !== '') {
-				$builder->setLocation($url);
-			}
+			$builder->setLocation($url);
 			$this->addAttendees($builder, $userId, $data['attendees'] ?? []);
 
 			return $builder->createInCalendar($calendar);
@@ -106,25 +121,6 @@ class CalendarEventService {
 			]);
 			return null;
 		}
-	}
-
-	/**
-	 * Lien place dans l'evenement : toujours le lien participant, y compris pour
-	 * le createur. L'evenement est envoye tel quel aux invites par le
-	 * planificateur ; le lien organisateur (admin_url) ne doit donc jamais y
-	 * figurer. Le createur garde son acces organisateur depuis la page de l'app.
-	 * A defaut de participant_url, on retombe sur le lien generique (url), sauf
-	 * s'il s'agit du lien organisateur.
-	 *
-	 * @param array<string,mixed> $live
-	 */
-	private function resolveMeetingUrl(array $live): string {
-		$participant = (string)($live['participant_url'] ?? '');
-		if ($participant !== '') {
-			return $participant;
-		}
-		$url = (string)($live['url'] ?? '');
-		return $url === (string)($live['admin_url'] ?? '') ? '' : $url;
 	}
 
 	/**
@@ -159,17 +155,6 @@ class CalendarEventService {
 			}
 			$seen[$key] = true;
 			$builder->addAttendee($email, null);
-		}
-	}
-
-	private function parseDate(?string $iso): ?DateTimeImmutable {
-		if ($iso === null || $iso === '') {
-			return null;
-		}
-		try {
-			return new DateTimeImmutable($iso);
-		} catch (Throwable $e) {
-			return null;
 		}
 	}
 
@@ -303,7 +288,12 @@ class CalendarEventService {
 	 *
 	 * @param list<array<string,mixed>> $lives Liste normalisee (EmpreinteApiService::getMeetings)
 	 */
-	public function backfillMissingEvents(string $userId, array $lives): int {
+	public function backfillMissingEvents(
+		string $userId,
+		// Porte les liens organisateur : ne doit pas figurer dans une trace journalisee.
+		#[\SensitiveParameter]
+		array $lives,
+	): int {
 		if ($lives === []) {
 			return 0;
 		}
@@ -315,11 +305,6 @@ class CalendarEventService {
 			}
 			$liveId = isset($live['id']) ? (string)$live['id'] : '';
 			if ($liveId === '' || isset($existing[$liveId])) {
-				continue;
-			}
-			// Sans lien, le liveId ne pourrait pas etre relu dans l'evenement :
-			// il serait recree a chaque reconciliation.
-			if ($this->resolveMeetingUrl($live) === '') {
 				continue;
 			}
 			$data = [

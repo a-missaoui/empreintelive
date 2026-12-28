@@ -24,7 +24,9 @@ use OCA\EmpreinteLive\Exception\NotConnectedException;
 use OCP\IConfig;
 use OCP\ISession;
 use OCP\IURLGenerator;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
+use Throwable;
 use function base64_encode;
 use function hash;
 use function http_build_query;
@@ -60,6 +62,7 @@ class OAuthService {
 		private IConfig $config,
 		private ISession $session,
 		private IURLGenerator $urlGenerator,
+		private LoggerInterface $logger,
 	) {
 	}
 
@@ -91,7 +94,13 @@ class OAuthService {
 	 *
 	 * @return array<string,mixed> Corps de reponse de l'API
 	 */
-	public function register(string $userId, string $email, string $password, string $name): array {
+	public function register(
+		string $userId,
+		string $email,
+		#[\SensitiveParameter]
+		string $password,
+		string $name,
+	): array {
 		$res = $this->client->request('/oauth/users/register', 'POST', [
 			'email' => $email,
 			'password' => $password,
@@ -266,7 +275,13 @@ class OAuthService {
 	 *
 	 * @return array<string,mixed>
 	 */
-	private function exchangeCode(string $userId, string $code, string $codeVerifier): array {
+	private function exchangeCode(
+		string $userId,
+		#[\SensitiveParameter]
+		string $code,
+		#[\SensitiveParameter]
+		string $codeVerifier,
+	): array {
 		// Client public : pas de client_secret. Le code_verifier (PKCE) authentifie
 		// l'echange a la place du secret.
 		$res = $this->client->request('/oauth/token', 'POST', [
@@ -312,22 +327,47 @@ class OAuthService {
 	}
 
 	/**
-	 * Revoque le token cote API puis le supprime localement (logout).
+	 * Deconnexion : supprime les tokens locaux, puis les revoque cote API.
+	 *
+	 * Le local d'abord : la deconnexion a lieu dans tous les cas, meme si l'API est
+	 * lente ou en panne, et une synchronisation en cours la voit aussitot.
 	 */
 	public function logout(string $userId): void {
 		$tokens = $this->tokenService->loadToken($userId);
-		if ($tokens !== null && !empty($tokens['access_token'])) {
-			try {
-				$this->client->request('/oauth/revoke', 'POST', [
-					'token' => $tokens['access_token'],
-					'token_type_hint' => 'access_token',
-					'client_id' => $this->clientId(),
-				], ['Content-Type' => 'application/json']);
-			} catch (\Throwable $e) {
-				// best effort : on supprime quand meme cote local
+		$this->tokenService->deleteToken($userId);
+		foreach (['access_token', 'refresh_token'] as $type) {
+			if (!empty($tokens[$type])) {
+				$this->revoke($userId, $type, (string)$tokens[$type]);
 			}
 		}
-		$this->tokenService->deleteToken($userId);
+	}
+
+	/** Revoque un token cote API (best-effort). Un echec est journalise, sans le token. */
+	private function revoke(
+		string $userId,
+		string $type,
+		#[\SensitiveParameter]
+		string $token,
+	): void {
+		try {
+			$res = $this->client->request('/oauth/revoke', 'POST', [
+				'token' => $token,
+				'token_type_hint' => $type,
+				'client_id' => $this->clientId(),
+			], ['Content-Type' => 'application/json']);
+			if ($this->client->isOk($res['status'])) {
+				return;
+			}
+			$reason = 'HTTP ' . $res['status'];
+		} catch (Throwable $e) {
+			$reason = $e::class;
+		}
+		$this->logger->warning('Echec de la revocation d\'un token EMPREINTE', [
+			'app' => Application::APP_ID,
+			'user' => $userId,
+			'token_type' => $type,
+			'reason' => $reason,
+		]);
 	}
 
 	/**

@@ -16,6 +16,7 @@ use OCA\EmpreinteLive\AppInfo\Application;
 use OCP\Http\Client\IClientService;
 use OCP\IConfig;
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use Throwable;
 use function is_array;
 use function is_string;
@@ -49,7 +50,16 @@ class EmpreinteClient {
 	 * @param array<string,string> $headers En-tetes a transmettre
 	 * @return array{status:int, body:mixed, location:?string}
 	 */
-	public function request(string $path, string $method = 'GET', $body = null, array $headers = []): array {
+	public function request(
+		string $path,
+		string $method = 'GET',
+		// Le corps et les en-tetes portent les jetons : sans cet attribut, ils
+		// figureraient dans la trace d'une exception journalisee.
+		#[\SensitiveParameter]
+		$body = null,
+		#[\SensitiveParameter]
+		array $headers = [],
+	): array {
 		$client = $this->clientService->newClient();
 		$options = [
 			'timeout' => 30,
@@ -72,12 +82,14 @@ class EmpreinteClient {
 				default => $client->get($url, $options),
 			};
 		} catch (Throwable $e) {
+			// Ni journaliser ni relancer l'exception d'origine : sa trace porte les
+			// options du client HTTP, donc l'en-tete Authorization.
 			$this->logger->error('EMPREINTE API request failed', [
 				'path' => $path,
 				'method' => $method,
-				'exception' => $e,
+				'error' => $e::class . ': ' . $e->getMessage(),
 			]);
-			throw $e;
+			throw new RuntimeException($e->getMessage());
 		}
 
 		$raw = (string)$response->getBody();

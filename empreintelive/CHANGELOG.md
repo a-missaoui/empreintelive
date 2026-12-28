@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.3.0 – 2026-12-28
 
 ### Changed
 - **The EMPREINTE Live page puts your meetings first.** The meeting in progress and its "Join" button are at the top, followed by today's meetings, the upcoming ones, and the ended ones, folded. The page uses the full width of the window, and the EMPREINTE account is in a menu at the top right.
